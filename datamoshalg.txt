@@ -1,0 +1,108 @@
+// hello there
+
+
+let videoElement;
+let encoder;
+let decoder;
+let isWebCodecsReady = false;
+
+let speed = 2;
+let useKeyFrame = false;
+
+function setup() {
+  createCanvas(windowWidth, windowHeight);
+  let ctx = canvas.getContext("2d");
+  videoElement = createCapture(VIDEO);
+  videoElement.size(windowWidth, windowHeight);
+  videoElement.hide();
+
+  let keyframeButton = createButton("clean");
+  keyframeButton.position((windowWidth - keyframeButton.width) / 2, 10);
+  keyframeButton.style('font-size', '16px');
+  keyframeButton.mousePressed(() => {
+    useKeyFrame = true;
+  });
+
+  let speedSlider = createSlider(1, 10, speed);
+  speedSlider.position((windowWidth - 200) / 2, 50);
+  speedSlider.style('width', '200px');
+  speedSlider.input(() => {
+    speed = speedSlider.value();
+  });
+
+  startWebcam().then(() => setupWebCodecs(ctx));
+}
+
+function draw() {
+  if (isWebCodecsReady) {
+    const frame = new VideoFrame(videoElement.elt);
+    encoder.encode(frame, { keyFrame: useKeyFrame });
+    useKeyFrame = false;
+    frame.close();
+  }
+}
+
+async function startWebcam() {
+  return new Promise((resolve) => {
+    videoElement.elt.onloadeddata = () => {
+      resolve();
+    };
+  });
+}
+
+function setupWebCodecs(ctx) {
+
+  encoder = new VideoEncoder({
+    output: handleEncodedChunk,
+    error: (err) => console.error("Encoder error:", err),
+  });
+
+  encoder.configure({
+    codec: "vp8",
+    width: windowWidth,
+    height: windowHeight,
+  });
+
+
+  decoder = new VideoDecoder({
+    output: (frame) => handleDecodedFrame(frame, ctx),
+    error: (err) => console.error("Decoder error:", err),
+  });
+
+  decoder.configure({
+    codec: "vp8",
+  });
+
+  isWebCodecsReady = true;
+}
+
+function handleEncodedChunk(chunk) {
+  if (chunk.type === "key") {
+    decoder.decode(chunk);
+  } else {
+    for (let i = 0; i < speed; i++) {
+      decoder.decode(chunk);
+    }
+  }
+}
+
+function handleDecodedFrame(frame, ctx) {
+  ctx.clearRect(0, 0, windowWidth, windowHeight);
+  ctx.save();
+  ctx.translate(windowWidth, 0);
+  ctx.scale(-1, 1);
+  ctx.drawImage(frame, 0, 0, windowWidth, windowHeight);
+  ctx.restore();
+  frame.close();
+}
+
+function windowResized() {
+  resizeCanvas(windowWidth, windowHeight);
+  videoElement.size(windowWidth, windowHeight);
+
+  let keyframeButton = select('button');
+  keyframeButton.position((windowWidth - keyframeButton.width) / 2, 10);
+
+  let speedSlider = select('input[type="range"]');
+  speedSlider.position((windowWidth - 200) / 2, 50);
+}

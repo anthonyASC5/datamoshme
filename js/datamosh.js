@@ -1,3 +1,5 @@
+import { getRecordingMimeType, downloadRecording } from "./recording.js";
+import { createMotionBuffer } from "./motion-buffer.js";
 import { createVideoVolumeController } from "./video-volume.js";
 
 const stageCanvas = document.getElementById("stage-canvas");
@@ -28,8 +30,8 @@ const fileInput = document.getElementById("file-input");
 const videoDropButton = document.getElementById("video-drop-button");
 const stageShell = document.querySelector(".stage-shell");
 const shell = document.querySelector(".shell");
-const speedSlider = document.getElementById("speed-slider");
-const speedOutput = document.getElementById("speed-output");
+const intensitySlider = document.getElementById("datamosh-slider");
+const intensityOutput = document.getElementById("datamosh-output");
 const statusText = document.getElementById("status-text");
 const timelineLabel = document.getElementById("timeline-label");
 const sourceMeta = document.getElementById("source-meta");
@@ -38,14 +40,11 @@ const frameCounter = document.getElementById("frame-counter");
 const editorControls = Array.from(document.querySelectorAll("[data-editor-control]"));
 
 const stageCtx = stageCanvas.getContext("2d", { alpha: false });
-const renderCanvas = document.createElement("canvas");
-const renderCtx = renderCanvas.getContext("2d", { alpha: false });
-const moshCanvas = document.createElement("canvas");
-const moshCtx = moshCanvas.getContext("2d", { alpha: false });
+const motion = createMotionBuffer();
 const editCanvas = document.createElement("canvas");
 const editCtx = editCanvas.getContext("2d", { alpha: false, willReadFrequently: true });
-const differenceCanvas = document.createElement("canvas");
-const differenceCtx = differenceCanvas.getContext("2d");
+const blendCanvas = document.createElement("canvas");
+const blendCtx = blendCanvas.getContext("2d");
 const SPLIT_MODES = Object.freeze({
   off: "off",
   vertical: "vertical",
@@ -68,34 +67,30 @@ const BLEND_MODES = Object.freeze([
 const MOSH_PRESETS = Object.freeze({
   default: {
     label: "DEFAULT",
-    keyframeMode: "default",
+    intensity: Number(intensitySlider.value),
+    renderScale: Number(qualitySelect.value),
+    fpsCap: Number(fpsSelect.value),
+    decaySeconds: 0.45,
   },
   heavy: {
     label: "HEAVY MOSH",
-    speed: 8,
+    intensity: 85,
     renderScale: 0.3,
     fpsCap: 24,
-    keyframeMode: "minimal",
-    maxFramesWithoutReset: 180,
+    decaySeconds: 1.8,
   },
   controlled: {
     label: "CONTROLLED TRAILS",
-    speed: 3,
+    intensity: 55,
     renderScale: 0.5,
     fpsCap: 30,
-    keyframeMode: "interval",
-    keyframeInterval: 100,
+    decaySeconds: 0.8,
     blendMode: "difference",
-    blendOpacity: 0.7,
   },
 });
 
-let encoder = null;
-let decoder = null;
 let animationFrame = 0;
-let isWebCodecsReady = false;
-let speed = 2;
-let useKeyFrame = false;
+let nextRenderTime = 0;
 let isDatamoshEnabled = true;
 let webcamStream = null;
 let fileObjectUrl = null;
@@ -103,30 +98,17 @@ let activeSourceMode = "";
 let recorder = null;
 let recordedChunks = [];
 let recordingStream = null;
-let renderScale = Number(qualitySelect?.value || 0.3);
-let fpsCap = Number(fpsSelect?.value || 30);
-const DEFAULT_MOSH_SETTINGS = Object.freeze({
-  speed,
-  renderScale,
-  fpsCap,
-});
-let lastRenderTime = 0;
 let dropMouthTimer = 0;
 let splitMode = SPLIT_MODES.off;
-let hasMoshFrame = false;
 let activePresetName = "default";
-let keyframeMode = MOSH_PRESETS.default.keyframeMode;
-let framesSinceKeyframe = 0;
-let presetFrameCounter = 0;
-let forcePresetKeyFrame = false;
+let { intensity, renderScale, fpsCap } = MOSH_PRESETS.default;
 let blendMode = "source-over";
-let blendOpacity = 1;
 let isBwGritEnabled = false;
 const editorState = { ...EDITOR_DEFAULTS };
 const frameStats = {
   output: 0,
   editor: 0,
-  decoded: 0,
+  moshed: 0,
   skipped: 0,
   errors: 0,
   mediaTotal: 0,
@@ -141,37 +123,9 @@ const volumeController = createVideoVolumeController({
   unavailableLabel: "NO AUDIO",
 });
 
-function getRecordingMimeType() {
-  const candidates = [
-    "video/webm;codecs=vp9",
-    "video/webm;codecs=vp8",
-    "video/webm",
-  ];
-
-  for (const mimeType of candidates) {
-    if (window.MediaRecorder?.isTypeSupported(mimeType)) {
-      return mimeType;
-    }
-  }
-
-  return "";
-}
-
 function setRecordingState(isRecording) {
   recordButton.textContent = isRecording ? "STOP REC" : "RECORD WEBM";
   recordButton.classList.toggle("button--primary", isRecording);
-}
-
-function downloadRecording(blob) {
-  const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = `datamosh-${timestamp}.webm`;
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
 function startRecording() {
@@ -248,7 +202,7 @@ function stopRecording() {
 }
 
 function normalizeUiText(message) {
-  return String(message).replace(/[•.]/g, "").replace(/\s+/g, " ").trim().toUpperCase();
+  return String(message).replace(/\s+/g, " ").trim().toUpperCase();
 }
 
 function getUiState(message) {
@@ -298,7 +252,7 @@ function refreshFrameCounter() {
   frameCounter.textContent = [
     `FRAME ${frameStats.output}`,
     `EDIT ${frameStats.editor}`,
-    `DECODE ${frameStats.decoded}`,
+    `MOSH ${frameStats.moshed}`,
     `SKIP ${frameStats.skipped}`,
     `DROP ${frameStats.mediaDropped}/${frameStats.mediaTotal}`,
     `ERR ${frameStats.errors}`,
@@ -315,12 +269,9 @@ function resetFrameStats() {
 function updateCanvasSize() {
   stageCanvas.width = Math.max(640, window.innerWidth);
   stageCanvas.height = Math.max(360, window.innerHeight);
-  moshCanvas.width = stageCanvas.width;
-  moshCanvas.height = stageCanvas.height;
-  differenceCanvas.width = stageCanvas.width;
-  differenceCanvas.height = stageCanvas.height;
-  moshCtx.imageSmoothingEnabled = false;
-  syncRenderCanvasSize();
+  blendCanvas.width = stageCanvas.width;
+  blendCanvas.height = stageCanvas.height;
+  blendCtx.imageSmoothingEnabled = false;
 }
 
 function syncEditCanvasSize(width, height) {
@@ -336,17 +287,17 @@ function syncEditCanvasSize(width, height) {
 function syncRenderCanvasSize() {
   const videoWidth = sourceVideo.videoWidth || 1280;
   const videoHeight = sourceVideo.videoHeight || 720;
-  renderCanvas.width = Math.max(64, Math.round(videoWidth * renderScale));
-  renderCanvas.height = Math.max(36, Math.round(videoHeight * renderScale));
-  renderCtx.imageSmoothingEnabled = false;
+  motion.resize(
+    Math.max(64, Math.round(videoWidth * renderScale)),
+    Math.max(36, Math.round(videoHeight * renderScale))
+  );
+  nextRenderTime = 0;
 }
 
 function clearStage() {
   stageCtx.fillStyle = "#000000";
   stageCtx.fillRect(0, 0, stageCanvas.width, stageCanvas.height);
-  moshCtx.fillStyle = "#000000";
-  moshCtx.fillRect(0, 0, moshCanvas.width, moshCanvas.height);
-  hasMoshFrame = false;
+  motion.reset();
 }
 
 function drawFrameToRect(source, x, y, width, height) {
@@ -464,24 +415,27 @@ function drawOutputFrame(editedSource = sourceVideo) {
   drawEditedFrameToRect(editedFrame, 0, 0, stageCanvas.width, stageCanvas.height);
 }
 
-function drawBlendedOutput() {
-  const width = stageCanvas.width;
-  const height = stageCanvas.height;
-  differenceCtx.clearRect(0, 0, width, height);
-  differenceCtx.globalCompositeOperation = "source-over";
-  differenceCtx.globalAlpha = 1;
-  differenceCtx.drawImage(sourceVideo, 0, 0, width, height);
-  differenceCtx.globalCompositeOperation = blendMode;
-  differenceCtx.globalAlpha = blendOpacity;
-  differenceCtx.drawImage(moshCanvas, 0, 0, width, height);
-  differenceCtx.globalCompositeOperation = "source-over";
-  differenceCtx.globalAlpha = 1;
-
-  drawOutputFrame(differenceCanvas);
+function isMoshActive() {
+  return isDatamoshEnabled && intensity > 0;
 }
 
-function isBlendModeActive() {
-  return blendMode !== "source-over";
+function drawPreview() {
+  if (sourceVideo.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+    return;
+  }
+  if (!isMoshActive() || !motion.frame) {
+    drawOutputFrame(sourceVideo);
+    return;
+  }
+
+  const { width, height } = stageCanvas;
+  blendCtx.drawImage(sourceVideo, 0, 0, width, height);
+  blendCtx.save();
+  blendCtx.globalCompositeOperation = blendMode;
+  blendCtx.globalAlpha = intensity / 100;
+  blendCtx.drawImage(motion.frame, 0, 0, width, height);
+  blendCtx.restore();
+  drawOutputFrame(blendCanvas);
 }
 
 function updateSplitButtons() {
@@ -492,20 +446,12 @@ function updateSplitButtons() {
 function setSplitMode(nextMode) {
   splitMode = splitMode === nextMode ? SPLIT_MODES.off : nextMode;
   updateSplitButtons();
-  requestKeyFrame();
-
-  if (sourceVideo.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
-    if (isBlendModeActive() && hasMoshFrame) {
-      drawBlendedOutput();
-    } else {
-      drawOutputFrame(hasMoshFrame ? moshCanvas : sourceVideo);
-    }
-  }
-
+  drawPreview();
   setStatus(splitMode === SPLIT_MODES.off ? "SPLIT OFF" : `${splitMode} SPLIT`);
 }
 
 function updateDatamoshToggle() {
+  datamoshToggle.setAttribute("aria-pressed", String(isDatamoshEnabled));
   datamoshToggle.textContent = isDatamoshEnabled ? "DATAMOSH ON" : "DATAMOSH OFF";
   datamoshToggle.classList.toggle("button--primary", isDatamoshEnabled);
 }
@@ -514,14 +460,18 @@ function updateOptimizationHud() {
   renderHudStatus.textContent = `${Math.round(renderScale * 100)}% / ${fpsCap} FPS`;
 }
 
+function updateIntensity() {
+  intensitySlider.value = String(intensity);
+  intensityOutput.value = `${intensity}%`;
+  intensitySlider.setAttribute("aria-valuetext", intensityOutput.value);
+  if (activeSourceMode) {
+    const effect = isMoshActive() ? `MOSH ${intensity}%` : "CLEAN";
+    setTimeline(`${effect} / QUALITY ${Math.round(renderScale * 100)}% / ${fpsCap} FPS`);
+  }
+}
+
 function syncPresetControls() {
-  if (speedSlider) {
-    speedSlider.value = String(speed);
-  }
-  if (speedOutput) {
-    speedOutput.value = String(speed);
-    speedOutput.textContent = String(speed);
-  }
+  updateIntensity();
   if (qualitySelect) {
     qualitySelect.value = String(renderScale);
   }
@@ -543,106 +493,37 @@ function updateBwGritToggle() {
   bwGritToggle?.setAttribute("aria-pressed", String(isBwGritEnabled));
 }
 
-function resetPresetCounters() {
-  framesSinceKeyframe = 0;
-  presetFrameCounter = 0;
-}
-
-function requestKeyFrame(isHardReset = false) {
-  useKeyFrame = true;
-  forcePresetKeyFrame = forcePresetKeyFrame || isHardReset;
+function requestKeyFrame() {
+  motion.reset();
+  drawPreview();
 }
 
 function setBlendMode(nextBlendMode) {
   blendMode = BLEND_MODES.includes(nextBlendMode) ? nextBlendMode : "source-over";
   syncPresetControls();
-  refreshPausedFrame();
+  drawPreview();
   appendLog(`BLEND ${blendMode === "source-over" ? "NORMAL" : blendMode}`);
 }
 
 function setBwGritEnabled(isEnabled) {
   isBwGritEnabled = isEnabled;
   updateBwGritToggle();
-  requestKeyFrame();
-  refreshPausedFrame();
+  drawPreview();
   appendLog(isBwGritEnabled ? "B/W GRIT ON" : "B/W GRIT OFF");
 }
 
 function applyPreset(name) {
   const preset = MOSH_PRESETS[name] || MOSH_PRESETS.default;
   activePresetName = MOSH_PRESETS[name] ? name : "default";
-  keyframeMode = preset.keyframeMode;
-
-  if (activePresetName === "default") {
-    speed = DEFAULT_MOSH_SETTINGS.speed;
-    renderScale = DEFAULT_MOSH_SETTINGS.renderScale;
-    fpsCap = DEFAULT_MOSH_SETTINGS.fpsCap;
-    blendMode = "source-over";
-    blendOpacity = 1;
-  } else {
-    speed = preset.speed;
-    renderScale = preset.renderScale;
-    fpsCap = preset.fpsCap;
-    blendMode = BLEND_MODES.includes(preset.blendMode) ? preset.blendMode : "source-over";
-    blendOpacity = preset.blendOpacity ?? 1;
-    isDatamoshEnabled = true;
-    updateDatamoshToggle();
-  }
-
-  resetPresetCounters();
+  ({ intensity, renderScale, fpsCap } = preset);
+  blendMode = preset.blendMode ?? "source-over";
+  isDatamoshEnabled = true;
+  updateDatamoshToggle();
   syncPresetControls();
   syncRenderCanvasSize();
   updateOptimizationHud();
-  requestKeyFrame(true);
+  drawPreview();
   appendLog(`PRESET ${preset.label}`);
-
-  if (activeSourceMode) {
-    setupWebCodecs().catch((error) => {
-      console.error(error);
-      setStatus("PRESET ERROR");
-      appendLog(`ERROR: ${error.message}`);
-    });
-  }
-}
-
-function shouldEncodeKeyFrame() {
-  if (keyframeMode === "minimal") {
-    const preset = MOSH_PRESETS.heavy;
-    if (forcePresetKeyFrame || framesSinceKeyframe > preset.maxFramesWithoutReset) {
-      framesSinceKeyframe = 0;
-      forcePresetKeyFrame = false;
-      return true;
-    }
-    framesSinceKeyframe += 1;
-    forcePresetKeyFrame = false;
-    return false;
-  }
-
-  if (keyframeMode === "interval") {
-    const preset = MOSH_PRESETS.controlled;
-    if (useKeyFrame || forcePresetKeyFrame) {
-      presetFrameCounter = 1;
-      forcePresetKeyFrame = false;
-      return true;
-    }
-    const shouldReset = presetFrameCounter % preset.keyframeInterval === 0;
-    presetFrameCounter += 1;
-    forcePresetKeyFrame = false;
-    return shouldReset;
-  }
-
-  forcePresetKeyFrame = false;
-  return useKeyFrame;
-}
-
-function refreshPausedFrame() {
-  if (sourceVideo.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
-    if (isBlendModeActive() && hasMoshFrame) {
-      drawBlendedOutput();
-    } else {
-      drawOutputFrame(hasMoshFrame ? moshCanvas : sourceVideo);
-    }
-  }
 }
 
 function syncEditorControl(control) {
@@ -661,8 +542,7 @@ function bindEditorControls() {
     syncEditorControl(control);
     control.addEventListener("input", () => {
       syncEditorControl(control);
-      requestKeyFrame();
-      refreshPausedFrame();
+      drawPreview();
     });
   });
 }
@@ -672,46 +552,19 @@ function applyOptimizationSettings() {
   fpsCap = Number(fpsSelect?.value || fpsCap);
   syncRenderCanvasSize();
   updateOptimizationHud();
-  requestKeyFrame();
+  updateIntensity();
+  drawPreview();
   appendLog(`RENDER ${Math.round(renderScale * 100)}% / ${fpsCap} FPS`);
-
-  if (activeSourceMode) {
-    setupWebCodecs().catch((error) => {
-      console.error(error);
-      setStatus("RENDER ERROR");
-      appendLog(`ERROR: ${error.message}`);
-    });
-  }
 }
 
 function stopLoop() {
-  cancelAnimationFrame(animationFrame);
+  if (sourceVideo.cancelVideoFrameCallback) {
+    sourceVideo.cancelVideoFrameCallback(animationFrame);
+  } else {
+    cancelAnimationFrame(animationFrame);
+  }
   animationFrame = 0;
-  lastRenderTime = 0;
-}
-
-async function destroyCodecs() {
-  isWebCodecsReady = false;
-
-  if (encoder) {
-    try {
-      await encoder.flush();
-    } catch (error) {
-      appendLog(`ENCODER FLUSH SKIP / ${error.message}`);
-    }
-    encoder.close();
-    encoder = null;
-  }
-
-  if (decoder) {
-    try {
-      await decoder.flush();
-    } catch (error) {
-      appendLog(`DECODER FLUSH SKIP / ${error.message}`);
-    }
-    decoder.close();
-    decoder = null;
-  }
+  nextRenderTime = 0;
 }
 
 function stopSource() {
@@ -731,7 +584,7 @@ function stopSource() {
   sourceVideo.load();
   activeSourceMode = "";
   volumeController.setAvailable(false);
-  hasMoshFrame = false;
+  motion.reset();
 }
 
 function sourceLabel() {
@@ -783,90 +636,41 @@ function handleUploadFile(file) {
   });
 }
 
-function cloneChunk(chunk) {
-  const data = new Uint8Array(chunk.byteLength);
-  chunk.copyTo(data);
-  return new EncodedVideoChunk({
-    type: chunk.type,
-    timestamp: chunk.timestamp,
-    duration: chunk.duration,
-    data,
-  });
+function scheduleFrame() {
+  animationFrame = sourceVideo.requestVideoFrameCallback
+    ? sourceVideo.requestVideoFrameCallback(drawLoop)
+    : requestAnimationFrame(drawLoop);
 }
 
-function handleEncodedChunk(chunk) {
-  if (!decoder || decoder.state !== "configured") {
+function drawLoop(now, metadata) {
+  scheduleFrame();
+  if (sourceVideo.paused || sourceVideo.seeking || sourceVideo.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
     return;
   }
 
-  if (chunk.type === "key") {
-    decoder.decode(cloneChunk(chunk));
-  } else {
-    for (let i = 0; i < speed; i += 1) {
-      decoder.decode(cloneChunk(chunk));
-    }
-  }
-}
-
-function handleDecodedFrame(frame) {
-  moshCtx.clearRect(0, 0, moshCanvas.width, moshCanvas.height);
-  moshCtx.drawImage(frame, 0, 0, moshCanvas.width, moshCanvas.height);
-  hasMoshFrame = true;
-  frameStats.decoded += 1;
-  if (isBlendModeActive()) {
-    drawBlendedOutput();
-  } else {
-    drawOutputFrame(moshCanvas);
-  }
-  frame.close();
-}
-
-function shouldRenderFrame(timestamp) {
-  if (!fpsCap || fpsCap <= 0) {
-    return true;
-  }
-
-  const frameInterval = 1000 / fpsCap;
-  if (timestamp - lastRenderTime < frameInterval) {
+  // Cap rendering on the media clock, independent of monitor refresh rate.
+  const time = metadata?.mediaTime ?? sourceVideo.currentTime;
+  if (time + 0.001 < nextRenderTime) {
     frameStats.skipped += 1;
-    refreshFrameCounter();
-    return false;
+    return;
   }
+  const interval = 1 / fpsCap;
+  nextRenderTime = (Math.floor((time + 0.001) / interval) + 1) * interval;
 
-  lastRenderTime = timestamp;
-  return true;
-}
-
-function getFrameTimestampUs(timestamp) {
-  return Math.max(0, Math.round(timestamp * 1000));
-}
-
-function drawLoop(timestamp = 0) {
-  if (sourceVideo.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && shouldRenderFrame(timestamp)) {
-    try {
-      if (isDatamoshEnabled && isWebCodecsReady) {
-        renderCtx.drawImage(sourceVideo, 0, 0, renderCanvas.width, renderCanvas.height);
-        const frame = new VideoFrame(renderCanvas, {
-          timestamp: getFrameTimestampUs(timestamp),
-        });
-        encoder.encode(frame, { keyFrame: shouldEncodeKeyFrame() });
-        frame.close();
-      } else {
-        drawOutputFrame(sourceVideo);
-      }
-
-      useKeyFrame = false;
-      frameStats.output += 1;
-      refreshFrameCounter();
-      setTimeline(`${isDatamoshEnabled ? "DATAMOSH" : "CLEAN"} X${speed} ${Math.round(renderScale * 100)}% ${fpsCap} FPS`);
-    } catch (error) {
-      frameStats.errors += 1;
-      refreshFrameCounter();
-      appendLog(`FRAME SKIP / ${error.message}`);
+  try {
+    if (isMoshActive()) {
+      motion.update(sourceVideo, time, MOSH_PRESETS[activePresetName].decaySeconds);
+      frameStats.moshed += 1;
+    } else {
+      motion.reset();
     }
+    drawPreview();
+    frameStats.output += 1;
+  } catch (error) {
+    frameStats.errors += 1;
+    appendLog(`FRAME SKIP / ${error.message}`);
   }
-
-  animationFrame = requestAnimationFrame(drawLoop);
+  refreshFrameCounter();
 }
 
 async function startWebcam() {
@@ -922,42 +726,6 @@ async function startUploadedVideo(file) {
   return { autoplayBlocked };
 }
 
-async function setupWebCodecs() {
-  if (!window.VideoEncoder || !window.VideoDecoder || !window.VideoFrame) {
-    throw new Error("VIDEO CODEC UNSUPPORTED");
-  }
-
-  await destroyCodecs();
-
-  encoder = new VideoEncoder({
-    output: handleEncodedChunk,
-    error: (error) => {
-      console.error("Encoder error:", error);
-      appendLog(`ENCODER ERROR / ${error.message}`);
-      setStatus("ENCODER ERROR");
-    },
-  });
-
-  encoder.configure({
-    codec: "vp8",
-    width: renderCanvas.width,
-    height: renderCanvas.height,
-  });
-
-  decoder = new VideoDecoder({
-    output: handleDecodedFrame,
-    error: (error) => {
-      console.error("Decoder error:", error);
-      appendLog(`DECODER ERROR / ${error.message}`);
-      setStatus("DECODER ERROR");
-    },
-  });
-
-  decoder.configure({ codec: "vp8" });
-  isWebCodecsReady = true;
-  appendLog(`CODEC READY / ${renderCanvas.width}X${renderCanvas.height}`);
-}
-
 async function startDatamoshVideo() {
   stopLoop();
   clearStage();
@@ -965,10 +733,10 @@ async function startDatamoshVideo() {
   setStatus("CAMERA START");
   stopSource();
   await startWebcam();
-  await setupWebCodecs();
-  requestKeyFrame(true);
-  setStatus("DATAMOSH ACTIVE");
-  drawLoop();
+  requestKeyFrame();
+  setStatus("CAMERA PLAY");
+  updateIntensity();
+  scheduleFrame();
 }
 
 async function startDatamoshUpload(file) {
@@ -978,10 +746,10 @@ async function startDatamoshUpload(file) {
   setStatus("VIDEO LOAD");
   stopSource();
   const { autoplayBlocked } = await startUploadedVideo(file);
-  await setupWebCodecs();
-  requestKeyFrame(true);
-  setStatus(autoplayBlocked ? "PLAY REQUIRED" : "DATAMOSH ACTIVE");
-  drawLoop();
+  requestKeyFrame();
+  setStatus(autoplayBlocked ? "PLAY REQUIRED" : "VIDEO PLAY");
+  updateIntensity();
+  scheduleFrame();
 }
 
 async function playActiveSource() {
@@ -999,7 +767,7 @@ async function handleVideoEnded() {
   }
 
   sourceVideo.currentTime = 0;
-  requestKeyFrame(true);
+  requestKeyFrame();
   try {
     await sourceVideo.play();
     setStatus("VIDEO LOOP");
@@ -1039,7 +807,7 @@ async function restartActiveSource() {
   if (activeSourceMode === "file") {
     sourceVideo.currentTime = 0;
   }
-  requestKeyFrame(true);
+  requestKeyFrame();
   await sourceVideo.play();
   setStatus(`${sourceLabel()} RESTART`);
 }
@@ -1120,7 +888,7 @@ restartButton.addEventListener("click", () => {
 });
 
 resetButton.addEventListener("click", () => {
-  requestKeyFrame(true);
+  requestKeyFrame();
   setStatus("KEYFRAME RESET");
   appendLog("KEYFRAME RESET");
 });
@@ -1137,7 +905,7 @@ datamoshToggle.addEventListener("click", () => {
   isDatamoshEnabled = !isDatamoshEnabled;
   requestKeyFrame();
   updateDatamoshToggle();
-  setStatus(isDatamoshEnabled ? "DATAMOSH ACTIVE" : "CLEAN ACTIVE");
+  updateIntensity();
 });
 
 optimizationToggle.addEventListener("click", () => {
@@ -1181,10 +949,15 @@ recordButton.addEventListener("click", () => {
   startRecording();
 });
 
-speedSlider.addEventListener("input", () => {
-  speed = Number(speedSlider.value);
-  speedOutput.value = String(speed);
-  speedOutput.textContent = String(speed);
+intensitySlider.addEventListener("input", () => {
+  intensity = Number(intensitySlider.value);
+  updateIntensity();
+  drawPreview();
+});
+
+sourceVideo.addEventListener("seeked", () => {
+  nextRenderTime = 0;
+  requestKeyFrame();
 });
 
 sourceVideo.addEventListener("ended", () => {
@@ -1194,21 +967,15 @@ sourceVideo.addEventListener("ended", () => {
   });
 });
 
-window.addEventListener("resize", async () => {
+window.addEventListener("resize", () => {
   updateCanvasSize();
-  clearStage();
-  if (!webcamStream && !fileObjectUrl) {
-    return;
-  }
-  await setupWebCodecs();
-  requestKeyFrame();
+  drawPreview();
 });
 
-window.addEventListener("beforeunload", async () => {
+window.addEventListener("beforeunload", () => {
   stopRecording();
   stopLoop();
   stopSource();
-  await destroyCodecs();
 });
 
 updateCanvasSize();

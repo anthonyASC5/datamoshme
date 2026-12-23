@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Transition · DATAMOSHME</title>
+    <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
+    />
+    <link rel="stylesheet" href="../css/datamoshme.css" />
+    <link rel="stylesheet" href="../css/transition.css" />
+  </head>
+  <body>
+    <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+      <symbol id="datamoshme" fill-rule="evenodd" viewBox="0 0 81 9">
+        <path d="M0 0h6v1h1v7H6v1H0z M3 2v5h1V2z" />
+        <path d="M8 9V1h1V0h5v1h1v8h-3V6h-1v3z M11 2v2h1V2z" />
+        <path d="M16 0h7v2h-2v7h-3V2h-2z" />
+        <path d="M24 9V1h1V0h5v1h1v8h-3V6h-1v3z M27 2v2h1V2z" />
+        <path d="M32 9V0h3v2h1v1h1V2h1V0h3v9h-3V5h-1v2h-1V5h-1v4z" />
+        <path d="M42 1h1V0h5v1h1v7h-1v1h-5V8h-1z M45 2v5h1V2z" />
+        <path d="M50 1h1V0h6v2h-4v1h3v1h1v4h-1v1h-6V7h4V6h-3V5h-1z" />
+        <path d="M58 0h3v3h1V0h3v9h-3V6h-1v3h-3z" />
+        <path d="M66 9V0h3v2h1v1h1V2h1V0h3v9h-3V5h-1v2h-1V5h-1v4z" />
+        <path d="M76 0h5v2h-2v1h2v2h-2v2h2v2h-5z" />
+      </symbol>
+    </svg>
+    <div class="page">
+      <div class="shell" data-state="idle">
+        <header class="titlebar">
+          <div class="brand">
+            <h1>
+              <a class="home-link" href="datamosh.html#editor" aria-label="DATAMOSHME editor">
+                <svg class="wordmark" viewBox="0 0 81 9" aria-hidden="true"><use href="#datamoshme" /></svg>
+              </a>
+            </h1>
+            <nav class="mode-nav" aria-label="Workspace">
+              <a class="button" href="datamosh.html#editor">Editor</a>
+              <a class="button button--primary" href="datamoshtransition.html" aria-current="page">Transition</a>
+            </nav>
+          </div>
+          <div class="header-status" id="status" role="status">Select clips</div>
+        </header>
+        <main class="layout">
+          <section class="stage">
+            <div class="panel panel--active">
+              <div class="panel-head">
+                <h2>Transition preview</h2>
+                <span id="dimensions">A → B</span>
+              </div>
+              <div class="stage-shell">
+                <canvas id="stage-canvas" width="960" height="540" aria-label="Transition output"></canvas>
+                <div id="empty">
+                  <span class="pixel-monster" aria-hidden="true"></span>
+                  <strong>Load both clips to preview</strong>
+                  <span class="meta">The mosh starts in Clip A and flows into Clip B</span>
+                </div>
+              </div>
+              <div class="timing">
+                <output id="position" for="timeline">0.00s</output>
+                <button type="button" class="button button--small" id="cut" disabled>Jump to cut</button>
+                <span id="total">0.00s</span>
+              </div>
+              <div class="track">
+                <div id="segments" hidden><i id="marker"></i></div>
+                <input type="range" id="timeline" aria-label="Timeline in seconds" min="0" max="1" value="0" step="any" disabled />
+              </div>
+              <div class="transport">
+                <button type="button" class="button button--primary" id="play" disabled>▶ Play</button>
+                <button type="button" class="button" id="restart" disabled>Restart</button>
+                <label><input type="checkbox" id="loop" /> Loop</label>
+              </div>
+            </div>
+          </section>
+          <aside class="controls">
+            <section class="panel">
+              <div class="panel-head">
+                <h2>Source clips</h2>
+                <button type="button" id="swap" disabled>⇄ Swap</button>
+              </div>
+              <div class="button-grid">
+                <button class="clip" id="clip-a" type="button">
+                  <canvas width="144" height="90" aria-hidden="true"></canvas>
+                  <span>Clip A <small>Choose or drop video</small></span>
+                  <b aria-hidden="true">+</b>
+                </button>
+                <input type="file" accept="video/*" id="file-a" hidden />
+                <button class="clip" id="clip-b" type="button">
+                  <canvas width="144" height="90" aria-hidden="true"></canvas>
+                  <span>Clip B <small>Choose or drop video</small></span>
+                  <b aria-hidden="true">+</b>
+                </button>
+                <input type="file" accept="video/*" id="file-b" hidden />
+              </div>
+            </section>
+            <form class="panel" id="settings">
+              <div class="panel-head">
+                <h2>Transition</h2>
+                <button type="button" id="reset-settings">Reset</button>
+              </div>
+              <div class="slider-grid">
+                <div class="slider-row">
+                  <label for="duration">Duration</label>
+                  <input id="duration" type="range" min="0.2" max="5" step="0.1" value="1.5" />
+                  <output for="duration">1.5s</output>
+                </div>
+                <div class="slider-row">
+                  <label for="intensity">Intensity</label>
+                  <input id="intensity" type="range" min="0" max="100" value="100" />
+                  <output for="intensity">100%</output>
+                </div>
+                <div class="slider-row">
+                  <label for="strength">Motion strength</label>
+                  <input id="strength" title="100% applies each VP8 delta twice" type="range" min="0" max="200" value="100" />
+                  <output for="strength">100%</output>
+                </div>
+                <div class="slider-row">
+                  <label for="decay">Decay</label>
+                  <input id="decay" type="range" min="0.1" max="5" step="0.1" value="1.8" />
+                  <output for="decay">1.8s</output>
+                </div>
+                <div class="slider-row">
+                  <label for="scale">Render scale</label>
+                  <input id="scale" title="VP8 processing resolution. Output stays at Clip A’s full size." type="range" min="30" max="100" value="100" />
+                  <output for="scale">100%</output>
+                </div>
+              </div>
+              <div class="options">
+                <label>VP8 quality
+                  <select id="quality">
+                    <option value="0.4">Low</option><option value="1" selected>Normal</option><option value="2">High</option>
+                  </select>
+                </label>
+                <label>FPS
+                  <select id="fps">
+                    <option>15</option><option>24</option><option selected>30</option>
+                  </select>
+                </label>
+                <label>Fit
+                  <select id="fit">
+                    <option value="cover">Cover</option><option value="contain">Contain</option>
+                  </select>
+                </label>
+              </div>
+            </form>
+            <section class="panel button-grid">
+              <button type="button" id="export" class="button button--primary" disabled>Export WebM</button>
+              <progress id="progress" max="1" value="0" aria-label="Export progress" hidden></progress>
+              <span class="meta" id="export-note">Silent · Real time · Local processing</span>
+            </section>
+          </aside>
+        </main>
+      </div>
+    </div>
+    <script type="module" src="../js/datamosh-transition.js"></script>
+  </body>
+</html>
